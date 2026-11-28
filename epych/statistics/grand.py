@@ -302,6 +302,39 @@ class GrandNonparametricClusterTest(statistic.Statistic[T]):
             }
         return self._result
 
+def paired_cluster_test(diffs, alpha=0.05, n_permutations="all", seed=0):
+    """Mouse-level (paired) cluster permutation test.
+
+    `diffs` is a list of evoked signals, one per independent unit (e.g. mouse), each holding that
+    unit's condition difference with data shaped (channels, times, freqs, 1). Units are sign-flipped
+    (mne.stats.permutation_cluster_1samp_test, lattice adjacency, two-tailed t threshold at `alpha`
+    with n - 1 dof), so inference is over units rather than over pooled trials. With
+    n_permutations="all" the sign-flip null is exact.
+
+    Returns a dict shaped like GrandNonparametricClusterTest.result(): "mask" (channels, times,
+    freqs, 1) is the union of clusters with p < alpha, "signal" is the across-unit mean difference,
+    plus "clusters" (each a (times, freqs, channels) mask), "pvals", "tvals" and "n"."""
+    template = diffs[0]
+    units = template.data.units
+    ntimes = min(d.data.shape[1] for d in diffs)
+    X = np.stack([d.data.rescale(units).magnitude[:, :ntimes, :, 0] for d in diffs],
+                 axis=0)
+    n = X.shape[0]
+    threshold = scipy.stats.t.ppf(1 - alpha / 2, df=n - 1)
+    tvals, clusters, pvals, _ = mne.stats.permutation_cluster_1samp_test(
+        np.moveaxis(X, 1, -1), threshold=threshold, tail=0,
+        n_permutations=n_permutations, out_type="mask", n_jobs=NUM_WORKERS,
+        seed=seed
+    )
+    mask = np.zeros(X.shape[2:] + (X.shape[1],), dtype=bool)
+    for c in np.where(pvals < alpha)[0]:
+        mask |= clusters[c]
+    mask = np.expand_dims(np.moveaxis(mask, -1, 0), -1)
+    mean = X.mean(axis=0)[..., np.newaxis] * units
+    signal = template.__replace__(data=mean, times=template.times[:ntimes])
+    return {"mask": mask, "signal": signal, "clusters": clusters,
+            "pvals": pvals, "tvals": np.moveaxis(tvals, -1, 0), "n": n}
+
 def t_stats(ln, lmean, lvar, rn, rmean, rvar):
     l_stderr, r_stderr = lvar / ln, rvar / rn
     ts = (lmean - rmean) / np.sqrt(l_stderr + r_stderr)
