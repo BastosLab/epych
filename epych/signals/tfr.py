@@ -244,10 +244,35 @@ class EvokedTfr(TimeFrequencyRepr, signal.EvokedSignal):
             plt.close(fig)
         return img
 
+    def _superficial_increasing(self, depths):
+        """Whether depth values increase toward the pial surface, judged from
+        the cortical layer numbers in the channels' location labels (layer 1
+        is most superficial). Falls back to True, the convention of the CCF
+        `vertical` column and of channel indices in aligned laminar data."""
+        import re
+        if "location" not in self.channels:
+            return True
+        layers = []
+        for loc in self.channels["location"].values:
+            loc = loc.decode() if isinstance(loc, bytes) else str(loc)
+            match = re.search(r"(\d)[ab]?(?:/\d)?$", loc)
+            layers.append(float(match.group(1)) if match else np.nan)
+        layers = np.asarray(layers)
+        valid = ~np.isnan(layers)
+        if valid.sum() < 2 or np.ptp(layers[valid]) == 0 or \
+           np.ptp(depths[valid]) == 0:
+            return True
+        return np.corrcoef(depths[valid], layers[valid])[0, 1] < 0
+
     def heatmap3d(self, alpha=0.6, ax=None, cmap=None, depth_column=None,
                   fbottom=0, fig=None, filename=None, ftop=None, title=None,
                   tlabel="Time (ms)", stride=1, vlim=None, vmin=None,
-                  vmax=None):
+                  vmax=None, hide_zeros=True):
+        """Stack one translucent time-frequency sheet per channel along a depth
+        axis, superficial channels on top. With `hide_zeros`, exactly-zero
+        voxels (e.g. those outside a cluster-test significance mask) are drawn
+        fully transparent so they cannot occlude nonzero voxels on other
+        sheets."""
         import matplotlib.colors as mcolors
         from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 
@@ -298,12 +323,21 @@ class EvokedTfr(TimeFrequencyRepr, signal.EvokedSignal):
             power = data[c].magnitude if hasattr(data[c], 'magnitude') \
                     else np.asarray(data[c])
             face_colors = cmap_obj(norm(power))
+            face_colors[..., 3] = alpha
+            if hide_zeros:
+                face_colors[power == 0, 3] = 0.
+                if not (power != 0).any():
+                    continue
             D_grid = np.full_like(T_grid, depth)
+            # Explicit unit strides: plot_surface otherwise caps each axis at
+            # 50 samples and silently drops the rest.
             ax.plot_surface(T_grid, F_grid, D_grid, facecolors=face_colors,
-                            alpha=alpha, shade=False, linewidth=0,
+                            rstride=1, cstride=1, shade=False, linewidth=0,
                             antialiased=False)
 
-        ax.invert_zaxis()
+        ax.set_zlim(depths.min(), depths.max())
+        if not self._superficial_increasing(depths):
+            ax.invert_zaxis()
         ax.set_xlabel(tlabel)
         ax.set_ylabel("Frequency (Hz)")
         ax.set_zlabel("Depth" if depth_column is not None else "Channel")
